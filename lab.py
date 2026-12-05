@@ -3,6 +3,7 @@ import argparse
 import json
 import re
 import time
+import platform
 from collections import Counter
 from pathlib import Path
 
@@ -87,19 +88,64 @@ def evaluate(model, tokenizer, rows):
     return {"accuracy": correct / len(outputs), "correct": correct, "total": len(outputs), "confusion": confusion, "predictions": outputs}
 
 
+def compare(base, tuned):
+    """Pair predictions by ticket; reject incomparable or incomplete runs."""
+    expected = [row for row in load_data() if row["split"] == "test"]
+    if base.get("model") != tuned.get("model") or not base.get("model"):
+        raise ValueError("Both evaluations must use the same base model")
+    if base.get("adapter") or not tuned.get("adapter"):
+        raise ValueError("Expected a base run and an adapter run")
+    for run in (base, tuned):
+        predictions = run.get("predictions", [])
+        if [(r.get("text"), r.get("expected")) for r in predictions] != [
+            (r["text"], r["label"]) for r in expected
+        ]:
+            raise ValueError("Both runs must contain the complete held-out set in the same order")
+        correct = sum(r["predicted"] == r["expected"] for r in predictions)
+        if run.get("correct") != correct or run.get("total") != len(expected):
+            raise ValueError("Evaluation summary does not match predictions")
+    changes = []
+    for before, after in zip(base["predictions"], tuned["predictions"]):
+        old, new = before["predicted"] == before["expected"], after["predicted"] == after["expected"]
+        changes.append({"text": before["text"], "expected": before["expected"],
+                        "base": before["predicted"], "tuned": after["predicted"],
+                        "outcome": "improved" if not old and new else "regressed" if old and not new else "unchanged"})
+    counts = Counter(row["outcome"] for row in changes)
+    total = len(expected)
+    return {"model": base["model"], "adapter": tuned["adapter"], "test_examples": total,
+            "base_accuracy": base["correct"] / total, "tuned_accuracy": tuned["correct"] / total,
+            "accuracy_delta": (tuned["correct"] - base["correct"]) / total,
+            "improved": counts["improved"], "regressed": counts["regressed"],
+            "unchanged": counts["unchanged"], "cases": changes,
+            "note": "Eight synthetic held-out tickets are too few to establish general improvement."}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["baseline", "train", "evaluate"])
+    parser.add_argument("mode", choices=["baseline", "train", "evaluate", "compare"])
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--adapter")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--base-results", help="Baseline JSON for compare mode")
+    parser.add_argument("--tuned-results", help="Tuned JSON for compare mode")
     args = parser.parse_args()
     if args.mode == "evaluate" and not args.adapter:
         parser.error("evaluate requires --adapter")
+    if args.mode == "compare":
+        if not args.base_results or not args.tuned_results:
+            parser.error("compare requires --base-results and --tuned-results")
+        result = compare(json.loads(Path(args.base_results).read_text()),
+                         json.loads(Path(args.tuned_results).read_text()))
+        dest = Path(args.output)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(json.dumps(result, indent=2) + "\n")
+        print(f'Accuracy delta: {result["accuracy_delta"]:+.1%}; wrote {dest}')
+        return
     rows = load_data()
     start = time.monotonic()
     tokenizer, model = load_model(args.model, args.adapter)
     if args.mode == "train":
+        import torch
         from peft import LoraConfig, get_peft_model
         from transformers import Trainer, TrainingArguments
         model = get_peft_model(model, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
@@ -113,7 +159,13 @@ def main():
         Path(args.output).mkdir(parents=True, exist_ok=True)
         model.save_pretrained(args.output)
         tokenizer.save_pretrained(args.output)
-        print(f"Saved adapter to {args.output}; elapsed {time.monotonic()-start:.1f}s")
+        seconds = round(time.monotonic() - start, 2)
+        metadata = {"model": args.model, "train_examples": sum(r["split"] == "train" for r in rows),
+                    "epochs": 3, "seconds": seconds, "device": str(next(model.parameters()).device),
+                    "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+                    "platform": platform.platform()}
+        (Path(args.output) / "training_metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
+        print(f"Saved adapter to {args.output}; elapsed {seconds:.1f}s")
     else:
         result = evaluate(model, tokenizer, [r for r in rows if r["split"] == "test"])
         result.update({"model": args.model, "adapter": args.adapter, "seconds": round(time.monotonic()-start, 2)})

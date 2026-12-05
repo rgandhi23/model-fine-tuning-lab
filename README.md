@@ -9,16 +9,16 @@ Use a Python version supported by your installed PyTorch build and enough memory
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-python lab.py baseline --output results/base.json
-python lab.py train --output adapters/support-lora
-python lab.py evaluate --adapter adapters/support-lora --output results/tuned.json
+python run_gpu_experiment.py --output-dir results/gpu-experiment
 ```
 
-Default base model: `Qwen/Qwen2.5-0.5B-Instruct`; override with `--model`. The comparison uses the same 8 held-out examples and deterministic decoding. The 32 training examples are deliberately small: this is an inspectable experiment, **not** a claim of production model quality. The sample data contains no customer records. The base-model weights are downloaded from Hugging Face on first use; inspect the model license before reuse.
+This command requires a CUDA GPU. It evaluates the base model, trains a LoRA adapter on the 32 training examples, evaluates the adapter on the same 8 held-out examples with deterministic decoding, then writes `baseline.json`, `tuned.json`, `comparison.json`, and `adapter/training_metadata.json`. The comparison records accuracy delta and each improved or regressed ticket. The command fails before downloading or training if CUDA is unavailable. You can run each stage separately with `python lab.py baseline|train|evaluate|compare --help` for a CPU experiment or custom orchestration.
+
+Default base model: `Qwen/Qwen2.5-0.5B-Instruct`; override with `--model`. The 32 training examples are deliberately small: this is an inspectable experiment, **not** a claim of production model quality. The sample data contains no customer records. The base-model weights are downloaded from Hugging Face on first use; inspect the model license before reuse.
 
 ## What to publish after running
 
-Report baseline and tuned accuracy, per-class confusion, training time, model version, hardware, and sample predictions. Include the cases where tuning made the result worse. Do not claim improvement until the held-out results support it. Run `python -m unittest discover -s tests -v` to check data split and prompt formatting without downloading a model.
+Report baseline and tuned accuracy, per-class confusion, training time, model version, hardware, and sample predictions. Include the cases where tuning made the result worse. Do not claim improvement until the held-out results support it. Eight synthetic test cases can show a measured change for this toy task, but cannot establish general model improvement. Run `python -m unittest discover -s tests -v` to check data and comparison logic without downloading a model.
 
 ## Extension
 
